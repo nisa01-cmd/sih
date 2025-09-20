@@ -1,10 +1,20 @@
+import os
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, declarative_base
+from dotenv import load_dotenv
 
-# Update credentials
-DATABASE_URL = "postgresql+psycopg2://sihuser:bhargavi@localhost:5432/sih2025db"
+# Load environment variables
+load_dotenv()
 
-engine = create_engine(DATABASE_URL, echo=True)  # echo=True = logs SQL
+DB_USER = os.getenv("DB_USER")
+DB_PASS = os.getenv("DB_PASS")
+DB_HOST = os.getenv("DB_HOST")
+DB_PORT = os.getenv("DB_PORT")
+DB_NAME = os.getenv("DB_NAME")
+
+DATABASE_URL = f"postgresql+psycopg2://{DB_USER}:{DB_PASS}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
+
+engine = create_engine(DATABASE_URL, echo=True)  # echo=True logs SQL queries
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
