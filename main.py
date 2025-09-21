@@ -4,6 +4,8 @@ from db_config import SessionLocal, engine, Base
 from models import Profile, Measurement
 import xarray as xr
 import pandas as pd
+import traceback
+from fastapi import HTTPException
 
 # Create tables (if they don't exist)
 Base.metadata.create_all(bind=engine)
@@ -24,37 +26,46 @@ def get_db():
 @app.post("/load-data")
 def load_data(db: Session = Depends(get_db)):
     try:
-        # Open NetCDF dataset
         ds = xr.open_dataset("data/D20250618_prof_0.nc")
 
-        # Debugging info
         print("Dataset dims:", ds.dims)
         print("Dataset variables:", list(ds.variables.keys()))
 
-        # Convert Julian dates to datetime
-        time_values = pd.to_datetime(ds["JULD"].values, origin=pd.Timestamp("1950-01-01"), unit="D")
+        # ✅ Safe datetime conversion (microsecond precision)
+        time_values = (
+            pd.to_datetime(ds["JULD"].values, errors="coerce")
+            .round("us")
+        )
 
+        num_profiles = ds.dims["N_PROF"]
         profiles_to_add = []
         measurements_to_add = []
 
-        num_profiles = ds.dims["N_PROF"]
-
+        # ---- Build profiles first ----
         for i in range(num_profiles):
-            # Create Profile object
-            profile = Profile(
+            p = Profile(
                 platform_number=str(ds["PLATFORM_NUMBER"].values[i]),
                 cycle_number=int(ds["CYCLE_NUMBER"].values[i]),
                 latitude=float(ds["LATITUDE"].values[i]),
                 longitude=float(ds["LONGITUDE"].values[i]),
-                juld=time_values[i].to_pydatetime(),
+                juld=time_values[i].to_pydatetime() if pd.notna(time_values[i]) else None,
                 project_name=str(ds["PROJECT_NAME"].values[i]),
                 pi_name=str(ds["PI_NAME"].values[i]),
                 data_mode=str(ds["DATA_MODE"].values[i]),
             )
-            db.add(profile)
-            db.flush()  # ensures profile_id is available
+            profiles_to_add.append(p)
 
-            n_levels = int(ds["N_LEVELS"].values[i])  # Number of levels in this profile
+        # ✅ Bulk insert all profiles in one go
+        db.add_all(profiles_to_add)
+        db.commit()
+
+        # ✅ Refresh IDs so they can be used for measurements
+        for p in profiles_to_add:
+            db.refresh(p)
+
+        # ---- Build measurements ----
+        for i, profile in enumerate(profiles_to_add):
+            n_levels = int(ds["N_LEVELS"].values[i])
 
             for lvl in range(n_levels):
                 m = Measurement(
@@ -72,15 +83,22 @@ def load_data(db: Session = Depends(get_db)):
                 )
                 measurements_to_add.append(m)
 
-        # Bulk save measurements (faster than adding one by one)
+        # ✅ Bulk insert measurements
         db.bulk_save_objects(measurements_to_add)
         db.commit()
 
-        return {"message": f"NetCDF data loaded successfully! Profiles: {num_profiles}, Measurements: {len(measurements_to_add)}"}
+        return {
+            "message": f"NetCDF data loaded successfully! Profiles: {num_profiles}, Measurements: {len(measurements_to_add)}"
+        }
 
     except Exception as e:
         db.rollback()
-        return {"error": str(e)}
+        print("ERROR in load_data:", e)
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"Error in load_data: {str(e)}")
+
+
+
 
 # --- Fetch profiles ---
 @app.get("/profiles")
